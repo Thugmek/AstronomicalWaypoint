@@ -19,6 +19,13 @@ Případně: `python3 -m http.server` a otevřít http://localhost:8000.
 - export PNG (2400 px) a SVG s popiskem místa a času; SVG má každý typ objektu v samostatné vrstvě
   (pozadí, síť, rovník, ekliptika, obrazce souhvězdí, hvězdy, planety, Slunce, Měsíc, popisky zvlášť pro síť / souhvězdí / hvězdy / tělesa,
   obzor, popis) – v Inkscape i Illustratoru se zobrazí jako vrstvy. SVG vzniká stejným kódem jako mapa na obrazovce (`js/svgctx.js`).
+- styly mapy:
+  - **Výchozí** – barevná mapa na tmavém pozadí
+  - **CNC gravírování** – jen tahy jedné barvy a jednotné tloušťky (nastavitelná v mm), hvězdy jako hvězdička * s velikostí podle jasnosti,
+    planety jako kružnice, Měsíc jako obrys s terminátorem a šrafovanou neosvětlenou částí, Slunce s paprsky.
+    Text je převeden na čáry jednotahovým písmem Hershey Sans (česká diakritika se skládá, `js/strokefont.js`).
+    SVG má fyzické rozměry v mm, žádné výplně, `<text>`, `clip-path`, `stroke-dasharray` ani transformace – ořez obzorem
+    i přerušované čáry jsou spočítané geometricky, takže soubor jde rovnou do CAM.
 
 ## Přesnost
 
@@ -32,4 +39,10 @@ Vlastní pohyb hvězd se nezapočítává (katalog J2000), což je pro mapu zane
 
 ```
 python3 tools/build_data.py 5.5   # mezní magnituda
+```
+
+`js/font.js` (jednotahové písmo) se generuje z [hersheytext](https://github.com/techninja/hersheytext) (MIT, `data-src/hersheytext.json`):
+
+```
+python3 tools/build_font.py
 ```

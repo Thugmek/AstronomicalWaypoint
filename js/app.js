@@ -226,6 +226,8 @@
     return { alt: Math.asin(v[2] / n) / RAD, az: ((Math.atan2(v[1], v[0]) / RAD) + 360) % 360 };
   }
 
+  const CNC_INK = '#000000';
+
   // Vrstvy pro export SVG (pořadí = pořadí vykreslení zdola nahoru)
   const LAYERS = {
     pozadi: 'Pozadí',
@@ -248,6 +250,7 @@
   /** Vykreslí mapu do ctx (canvas nebo SvgContext). size = strana čtverce v jednotkách ctx.
    *  Vrací seznam míst pro tooltip. */
   function drawSky(ctx, size, sky, opts) {
+    if (opts.style === 'cnc') return drawSkyCnc(ctx, size, sky, opts);
     const s = size / 800;
     const cx = size / 2, cy = size / 2;
     const R = size / 2 - 34 * s;
@@ -399,7 +402,19 @@
       hits.push({ x, y, r: Math.max(r, 6 * s), kind: 'body', obj: b });
     }
 
-    placeLabels(ctx, labels, obstacles, s, layer);
+    placeLabels(labels, obstacles, s, {
+      measure: (l) => {
+        ctx.font = `${l.font}${l.size}px system-ui, sans-serif`;
+        return [ctx.measureText(l.text).width, l.size * 1.15];
+      },
+      draw: (l, x, y) => {
+        ctx.font = `${l.font}${l.size}px system-ui, sans-serif`;
+        ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.fillStyle = l.color;
+        ctx.fillText(l.text, x, y + l.size * 0.08);
+      },
+      inside: ([x, y, w, h]) => [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].every(([px, py]) => (px - cx) ** 2 + (py - cy) ** 2 <= R * R),
+    }, layer);
     ctx.restore();
 
     // obzor a světové strany
@@ -425,17 +440,16 @@
     return hits;
   }
 
-  /** Umístí popisky bez překryvů; tělesa mají přednost, méně důležité popisky se případně vynechají. */
-  function placeLabels(ctx, labels, obstacles, s, layer) {
+  /** Umístí popisky bez překryvů; tělesa mají přednost, méně důležité popisky se případně vynechají.
+   *  io.measure(l) -> [w, h], io.draw(l, x, y) kreslí s levým horním rohem v (x, y), io.inside(rect) -> bool. */
+  function placeLabels(labels, obstacles, s, io, layer) {
     const placed = obstacles.slice();
     const overlaps = (a) => placed.some((b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]);
     labels.sort((a, b) => a.prio - b.prio);
     // vrstvy popisků založit v pevném pořadí, bez ohledu na pořadí umísťování
     for (const id of ['popisky-souhvezdi', 'popisky-hvezd', 'popisky-teles']) if (labels.some((l) => l.layer === id)) layer(id);
-    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     for (const l of labels) {
-      ctx.font = `${l.font}${l.size}px system-ui, sans-serif`;
-      const w = ctx.measureText(l.text).width, h = l.size * 1.15;
+      const [w, h] = io.measure(l);
       const d = l.r + 3.5 * s;
       const cands = l.center
         ? [[l.x - w / 2, l.y - h / 2]]
@@ -444,16 +458,250 @@
           [l.x - w / 2, l.y - d - h], [l.x - w / 2, l.y + d], [l.x + d * 0.8, l.y + d * 0.8],
           [l.x - d * 0.8 - w, l.y - d * 0.8 - h], [l.x - d * 0.8 - w, l.y + d * 0.8],
         ];
-      let pos = cands.find(([x, y]) => !overlaps([x, y, w, h]));
+      const ok = ([x, y]) => io.inside([x, y, w, h]);
+      let pos = cands.find((p) => ok(p) && !overlaps([p[0], p[1], w, h]));
       if (!pos) {
         if (l.prio > 1) continue; // názvy hvězd a souhvězdí raději vynechat
-        pos = cands[0];
+        pos = cands.find(ok) || cands[0];
       }
       placed.push([pos[0], pos[1], w, h]);
       layer(l.layer);
-      ctx.fillStyle = l.color;
-      ctx.fillText(l.text, pos[0], pos[1] + l.size * 0.08);
+      io.draw(l, pos[0], pos[1]);
     }
+  }
+
+  // ---------- Geometrie pro CNC (skutečné ořezání a čárkování – CAM software clip-path ani dasharray nezná) ----------
+
+  /** Ořízne lomenou čáru [x0,y0,x1,y1,...] kruhem; vrací pole čar uvnitř. */
+  function clipToCircle(pts, cx, cy, R) {
+    const out = [];
+    let cur = null;
+    const inside = (x, y) => (x - cx) ** 2 + (y - cy) ** 2 <= R * R;
+    for (let i = 0; i + 3 < pts.length; i += 2) {
+      const x0 = pts[i], y0 = pts[i + 1], x1 = pts[i + 2], y1 = pts[i + 3];
+      const dx = x1 - x0, dy = y1 - y0;
+      const fx = x0 - cx, fy = y0 - cy;
+      const a = dx * dx + dy * dy, b = 2 * (fx * dx + fy * dy), c = fx * fx + fy * fy - R * R;
+      let t0 = 0, t1 = 1;
+      if (a < 1e-12) { if (!inside(x0, y0)) { cur = null; } continue; }
+      const disc = b * b - 4 * a * c;
+      if (disc <= 0) { cur = null; continue; }
+      const sq = Math.sqrt(disc);
+      t0 = Math.max(0, (-b - sq) / (2 * a));
+      t1 = Math.min(1, (-b + sq) / (2 * a));
+      if (t0 >= t1) { cur = null; continue; }
+      const ax = x0 + dx * t0, ay = y0 + dy * t0, bx = x0 + dx * t1, by = y0 + dy * t1;
+      if (!cur || t0 > 0) { cur = [ax, ay]; out.push(cur); }
+      cur.push(bx, by);
+      if (t1 < 1) cur = null;
+    }
+    return out.filter((l) => l.length >= 4);
+  }
+
+  /** Rozdělí lomenou čáru na skutečné čárky délky on s mezerami off. */
+  function dashLine(pts, on, off) {
+    const out = [];
+    let drawing = true, left = on, cur = [pts[0], pts[1]];
+    for (let i = 0; i + 3 < pts.length; i += 2) {
+      let x0 = pts[i], y0 = pts[i + 1];
+      const x1 = pts[i + 2], y1 = pts[i + 3];
+      let seg = Math.hypot(x1 - x0, y1 - y0);
+      while (seg > 1e-9) {
+        const step = Math.min(left, seg);
+        const f = step / seg;
+        const nx = x0 + (x1 - x0) * f, ny = y0 + (y1 - y0) * f;
+        if (drawing) cur.push(nx, ny);
+        x0 = nx; y0 = ny; seg -= step; left -= step;
+        if (left <= 1e-9) {
+          if (drawing && cur.length >= 4) out.push(cur);
+          drawing = !drawing; left = drawing ? on : off;
+          cur = drawing ? [x0, y0] : null;
+        }
+      }
+    }
+    if (drawing && cur && cur.length >= 4) out.push(cur);
+    return out;
+  }
+
+  /** Styl „CNC gravírování“: jen jednobarevné tahy jednotné tloušťky, žádné výplně ani text jako písmo. */
+  function drawSkyCnc(ctx, size, sky, opts) {
+    const s = size / 800;
+    const cx = size / 2, cy = size / 2;
+    const R = size / 2 - 34 * s;
+    const hits = [];
+    const layer = (id) => { if (ctx.layer) ctx.layer(id, LAYERS[id]); };
+    const proj = (alt, az) => {
+      const r = R * Math.tan(((90 - alt) * RAD) / 2);
+      return [cx - r * Math.sin(az * RAD), cy - r * Math.cos(az * RAD)];
+    };
+    const ink = CNC_INK;
+    const lw = Math.max(0.05, (opts.strokeMm / opts.widthMm) * size);
+
+    if (!ctx.layer) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, size, size); }
+    ctx.strokeStyle = ink; ctx.lineWidth = lw; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.setLineDash([]);
+
+    // více lomených čar = jedna cesta s více podcestami (jeden objekt v CAM)
+    const multi = (arr) => {
+      const list = arr.filter((p) => p.length >= 4);
+      if (!list.length) return;
+      ctx.beginPath();
+      for (const p of list) {
+        ctx.moveTo(p[0], p[1]);
+        for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+      }
+      ctx.stroke();
+    };
+    const line = (p) => multi([p]);
+    const clipped = (p, dash) => {
+      const parts = clipToCircle(p, cx, cy, R);
+      multi(dash ? parts.flatMap((c) => dashLine(c, dash[0], dash[1])) : parts);
+    };
+    const circle = (x, y, r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.stroke(); };
+    const projLine = (pts, minAlt = -40) => {
+      const runs = [];
+      let cur = null;
+      for (const p of pts) {
+        if (p.alt < minAlt) { cur = null; continue; }
+        if (!cur) { cur = []; runs.push(cur); }
+        cur.push(...proj(p.alt, p.az));
+      }
+      return runs;
+    };
+    const text = (str, x, y, size, align, baseline) => {
+      multi(window.StrokeFont.layout(str, x, y, size, align, baseline).lines);
+    };
+    const insideMap = ([x, y, w, h]) => [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].every(([px, py]) => (px - cx) ** 2 + (py - cy) ** 2 <= R * R);
+
+    if (opts.grid) {
+      const altStep = opts.gridAlt || 30, azStep = opts.gridAz || 45;
+      const circles = [];
+      for (let a = altStep; a < 89.999; a += altStep) circles.push(a);
+      const topAlt = circles.length ? circles[circles.length - 1] : 0;
+      const dash = [3 * s, 4 * s];
+      layer('sit');
+      for (const alt of circles) {
+        const p = [];
+        for (let az = 0; az <= 360; az += 2) p.push(...proj(alt, az));
+        multi(dashLine(p, dash[0], dash[1]));
+      }
+      for (let az = 0; az < 359.999; az += azStep) {
+        const [x0, y0] = proj(0, az);
+        const [x1, y1] = az % 90 === 0 ? [cx, cy] : proj(topAlt, az);
+        multi(dashLine([x0, y0, x1, y1], dash[0], dash[1]));
+      }
+      layer('popisky-site');
+      for (const alt of circles) {
+        const [x, y] = proj(alt, 0);
+        text(`${alt}°`, x + 3 * s, y - 5 * s, 8.5 * s, 'left', 'middle');
+      }
+      for (let az = 0; az < 359.999; az += azStep) {
+        if (az % 45 === 0) continue;
+        const [x, y] = proj(3, az);
+        text(`${+az.toFixed(1)}°`, x, y, 8.5 * s, 'center', 'middle');
+      }
+    }
+    if (opts.eq) { layer('rovnik'); projLine(sky.equator).forEach((p) => clipped(p, [1 * s, 3.5 * s])); }
+    if (opts.ecl) { layer('ekliptika'); projLine(sky.ecliptic).forEach((p) => clipped(p, [7 * s, 5 * s])); }
+    if (opts.lines) { layer('obrazce'); for (const seg of sky.lines) projLine(seg, -20).forEach((p) => clipped(p)); }
+
+    const labels = [];
+    const obstacles = [];
+    if (opts.const) {
+      for (const c of sky.consts) {
+        if (c.alt < 3) continue;
+        const [x, y] = proj(c.alt, c.az);
+        labels.push({ text: c.name.toUpperCase(), x, y, r: 0, size: 10 * s, prio: 3, center: true, layer: 'popisky-souhvezdi' });
+      }
+    }
+
+    // hvězdy jako hvězdička (*) – tři čáry, délka podle jasnosti
+    layer('hvezdy');
+    for (const st of sky.stars) {
+      if (st.mag > opts.mag || st.alt < 0) continue;
+      const [x, y] = proj(st.alt, st.az);
+      const a = (0.9 + (opts.mag - st.mag) * 0.75) * s; // poloviční délka ramene
+      if ((x - cx) ** 2 + (y - cy) ** 2 > (R - a) ** 2) continue;
+      multi([90, 30, 150].map((ang) => {
+        const dx = a * Math.cos(ang * RAD), dy = a * Math.sin(ang * RAD);
+        return [x - dx, y - dy, x + dx, y + dy];
+      }));
+      if (st.mag < 4) obstacles.push([x - a, y - a, 2 * a, 2 * a]); // popisky nesmí přejíždět přes jasnější hvězdy
+      if (st.name || st.mag < 3.5) hits.push({ x, y, r: Math.max(a, 4 * s), kind: 'star', obj: st });
+      if (opts.names && st.name && st.mag <= 2.2) {
+        labels.push({ text: st.name, x, y, r: a, size: 10.5 * s, prio: 2, layer: 'popisky-hvezd' });
+      }
+    }
+
+    // tělesa
+    const bodies = [...sky.bodies].sort((a, b) => b.dist - a.dist);
+    for (const b of bodies) {
+      if (b.alt < 0) continue;
+      const [x, y] = proj(b.alt, b.az);
+      let r, outer;
+      if (b.id === 'Sun') {
+        layer('slunce');
+        r = 7 * s; outer = 2 * r;
+        circle(x, y, r);
+        multi(Array.from({ length: 8 }, (_, i) => {
+          const t = (i * Math.PI) / 4;
+          return [x + 1.4 * r * Math.cos(t), y + 1.4 * r * Math.sin(t), x + 2 * r * Math.cos(t), y + 2 * r * Math.sin(t)];
+        }));
+      } else if (b.id === 'Moon') {
+        layer('mesic');
+        r = 9 * s; outer = r;
+        drawMoonCnc(multi, circle, x, y, r, b.fraction, moonSunAngle(sky, proj), lw);
+      } else {
+        layer('planety');
+        r = Math.max(2.6, 4.6 - 0.55 * b.mag) * s; outer = r;
+        circle(x, y, r);
+      }
+      obstacles.push([x - outer, y - outer, 2 * outer, 2 * outer]);
+      labels.push({ text: b.cz, x, y, r: outer, size: 12 * s, prio: b.id === 'Moon' || b.id === 'Sun' ? 0 : 1, layer: 'popisky-teles' });
+      hits.push({ x, y, r: Math.max(outer, 6 * s), kind: 'body', obj: b });
+    }
+
+    placeLabels(labels, obstacles, s, {
+      measure: (l) => { const m = window.StrokeFont.measure(l.text, l.size); return [m.width, m.height * 1.25]; },
+      draw: (l, x, y) => text(l.text, x, y + l.size * 0.05, l.size, 'left', 'top'),
+      inside: insideMap,
+    }, layer);
+
+    layer('obzor');
+    circle(cx, cy, R);
+    for (let i = 0; i < 16; i++) {
+      const az = i * 22.5;
+      const main = i % 4 === 0, mid = i % 2 === 0;
+      const [x0, y0] = proj(0, az);
+      const ux = (x0 - cx) / R, uy = (y0 - cy) / R;
+      line([x0, y0, x0 + ux * (main ? 8 : 5) * s, y0 + uy * (main ? 8 : 5) * s]);
+      if (mid) {
+        const d = (main ? 22 : 19) * s;
+        text(COMPASS[i], x0 + ux * d, y0 + uy * d, (main ? 17 : 11) * s, 'center', 'middle');
+      }
+    }
+    return hits;
+  }
+
+  /** Měsíc pro CNC: obrys, terminátor a šrafování neosvětlené části (rovnoběžně se směrem ke Slunci). */
+  function drawMoonCnc(multi, circle, x, y, r, k, angle, lw) {
+    const co = Math.cos(angle), si = Math.sin(angle);
+    const tr = (px, py) => [x + px * co - py * si, y + px * si + py * co];
+    circle(x, y, r);
+    const term = [];
+    for (let i = 0; i <= 24; i++) {
+      const py = -r + (2 * r * i) / 24;
+      term.push(...tr((1 - 2 * k) * Math.sqrt(Math.max(0, r * r - py * py)), py));
+    }
+    if (k > 0.02 && k < 0.98) multi([term]);
+    const gap = Math.max(lw * 2.2, r / 5);
+    const hatch = [];
+    for (let py = -r + gap / 2; py < r; py += gap) {
+      const w = Math.sqrt(Math.max(0, r * r - py * py));
+      const xl = -w, xr = (1 - 2 * k) * w;
+      if (xr - xl > lw) hatch.push([...tr(xl, py), ...tr(xr, py)]);
+    }
+    multi(hatch);
   }
 
   /** Úhel (rad, v souřadnicích plátna) směru od Měsíce ke Slunci – určuje osvětlenou stranu. */
@@ -534,7 +782,17 @@
     els.lon.setAttribute('aria-invalid', String(!Number.isFinite(lon)));
     els.dt.setAttribute('aria-invalid', String(!Number.isFinite(utcMs)));
     if (![lat, lon, utcMs].every(Number.isFinite)) return null;
-    const opts = { mag: parseFloat(els.mag.value), gridAlt: +$('gridAlt').value, gridAz: +$('gridAz').value };
+    const num = (el, def, min, max) => {
+      const v = parseFloat(String(el.value).replace(',', '.'));
+      const ok = Number.isFinite(v) && v >= min && v <= max;
+      el.setAttribute('aria-invalid', String(!ok));
+      return ok ? v : def;
+    };
+    const opts = {
+      mag: parseFloat(els.mag.value), gridAlt: +$('gridAlt').value, gridAz: +$('gridAz').value,
+      style: $('style').value, widthMm: num($('widthMm'), 200, 10, 5000), strokeMm: num($('strokeMm'), 0.3, 0.01, 20),
+    };
+    $('cncOpts').hidden = opts.style !== 'cnc';
     for (const [k, id] of Object.entries(optIds)) opts[k] = $(id).checked;
     return { lat, lon, elev, tz, utcMs, opts };
   }
@@ -543,9 +801,10 @@
     const p = new URLSearchParams({
       lat: st.lat.toFixed(5), lon: st.lon.toFixed(5), elev: String(Math.round(st.elev)),
       t: new Date(st.utcMs).toISOString(), tz: st.tz, mag: String(st.opts.mag),
-      galt: String(st.opts.gridAlt), gaz: String(st.opts.gridAz),
+      galt: String(st.opts.gridAlt), gaz: String(st.opts.gridAz), style: st.opts.style,
     });
     if (placeName) p.set('place', placeName);
+    if (st.opts.style === 'cnc') { p.set('wmm', String(st.opts.widthMm)); p.set('smm', String(st.opts.strokeMm)); }
     p.set('show', Object.keys(optIds).filter((k) => st.opts[k]).join(','));
     history.replaceState(null, '', '#' + p.toString());
   }
@@ -559,6 +818,7 @@
     if (p.has('tz')) out.tz = p.get('tz');
     if (p.has('mag')) out.mag = p.get('mag');
     if (p.has('galt')) out.gridAlt = p.get('galt');
+    for (const k of ['style', 'wmm', 'smm']) if (p.has(k)) out[k] = p.get(k);
     if (p.has('gaz')) out.gridAz = p.get('gaz');
     if (p.has('place')) out.place = p.get('place');
     if (p.has('show')) out.show = p.get('show').split(',');
@@ -672,20 +932,39 @@
   /** Kompletní exportní obrázek: mapa + popis s místem a časem. W = šířka mapy, výška = W + patička. */
   function drawExport(ctx, W, st, sky) {
     const s = W / 800, H = W + 100 * s;
+    const cnc = st.opts.style === 'cnc';
+    const lines = [
+      { text: placeName || fmtLatLon(st.lat, st.lon), y: 26, size: 20, weight: '600 ', color: '#f2c66d' },
+      { text: `${fmtLocal(st.utcMs, st.tz)} · ${fmtUtc(st.utcMs)}`, y: 52, size: 13, weight: '', color: '#e6e9f2' },
+      { text: `${fmtLatLon(st.lat, st.lon)}, ${Math.round(st.elev)} m n. m. · místní hvězdný čas ${fmtHMS(sky.lst)} · zenit RA ${fmtHMS(sky.zenith.ra)}, Dec ${fmtDMS(sky.zenith.dec)}`, y: 74, size: 11, weight: '', color: '#8f9ab5' },
+    ];
+    if (cnc) {
+      // SVG pro CNC bez jakékoli výplně; PNG dostane bílý papír
+      if (!ctx.layer) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H); }
+      drawSky(ctx, W, sky, st.opts);
+      if (ctx.layer) ctx.layer('popis', LAYERS.popis);
+      ctx.strokeStyle = CNC_INK; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.setLineDash([]);
+      ctx.lineWidth = Math.max(0.05, (st.opts.strokeMm / st.opts.widthMm) * W);
+      for (const l of lines) {
+        ctx.beginPath();
+        for (const p of window.StrokeFont.layout(l.text, W / 2, W + l.y * s, l.size * s, 'center', 'alphabetic').lines) {
+          ctx.moveTo(p[0], p[1]);
+          for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+        }
+        ctx.stroke();
+      }
+      return H;
+    }
     if (ctx.layer) ctx.layer('pozadi', LAYERS.pozadi);
     ctx.fillStyle = '#05070f'; ctx.fillRect(0, 0, W, H);
     drawSky(ctx, W, sky, st.opts);
     if (ctx.layer) ctx.layer('popis', LAYERS.popis);
     ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = '#f2c66d';
-    ctx.font = `600 ${20 * s}px system-ui, sans-serif`;
-    ctx.fillText(placeName || fmtLatLon(st.lat, st.lon), W / 2, W + 26 * s);
-    ctx.fillStyle = '#e6e9f2';
-    ctx.font = `${13 * s}px system-ui, sans-serif`;
-    ctx.fillText(`${fmtLocal(st.utcMs, st.tz)} · ${fmtUtc(st.utcMs)}`, W / 2, W + 52 * s);
-    ctx.fillStyle = '#8f9ab5';
-    ctx.font = `${11 * s}px system-ui, sans-serif`;
-    ctx.fillText(`${fmtLatLon(st.lat, st.lon)}, ${Math.round(st.elev)} m n. m. · místní hvězdný čas ${fmtHMS(sky.lst)} · zenit RA ${fmtHMS(sky.zenith.ra)}, Dec ${fmtDMS(sky.zenith.dec)}`, W / 2, W + 74 * s);
+    for (const l of lines) {
+      ctx.fillStyle = l.color;
+      ctx.font = `${l.weight}${l.size * s}px system-ui, sans-serif`;
+      ctx.fillText(l.text, W / 2, W + l.y * s);
+    }
     return H;
   }
 
@@ -713,8 +992,11 @@
   function renderSvg(st, sky) {
     const W = 800;
     const ctx = new window.SvgContext(W, W * 1.125);
-    drawExport(ctx, W, st, sky);
+    const H = drawExport(ctx, W, st, sky);
+    const mm = st.opts.style === 'cnc' ? st.opts.widthMm / W : null;
     return ctx.toString({
+      widthAttr: mm ? `${+(W * mm).toFixed(3)}mm` : null,
+      heightAttr: mm ? `${+(H * mm).toFixed(3)}mm` : null,
       title: `Hvězdná obloha – ${placeName || fmtLatLon(st.lat, st.lon)}`,
       desc: `${fmtLatLon(st.lat, st.lon)}, ${Math.round(st.elev)} m n. m.; ${fmtUtc(st.utcMs)}; stereografická projekce, zenit ve středu, sever nahoře, východ vlevo.`,
     });
@@ -793,10 +1075,13 @@
     els.dt.value = toInputValue(h.utcMs ?? Date.now(), els.tz.value);
     if (h.mag) els.mag.value = h.mag;
     if (h.gridAlt) $('gridAlt').value = h.gridAlt;
+    if (h.style === 'cnc') $('style').value = 'cnc';
+    if (h.wmm) $('widthMm').value = h.wmm;
+    if (h.smm) $('strokeMm').value = h.smm;
     if (h.gridAz) $('gridAz').value = h.gridAz;
     if (h.show) for (const [k, id] of Object.entries(optIds)) $(id).checked = h.show.includes(k);
 
-    for (const el of [els.dt, els.tz, els.elev, els.mag, $('gridAlt'), $('gridAz'), ...Object.values(optIds).map($)]) {
+    for (const el of [els.dt, els.tz, els.elev, els.mag, $('gridAlt'), $('gridAz'), $('style'), $('widthMm'), $('strokeMm'), ...Object.values(optIds).map($)]) {
       el.addEventListener('input', schedule);
       el.addEventListener('change', schedule);
     }

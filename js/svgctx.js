@@ -37,6 +37,8 @@
       this.font = '10px sans-serif';
       this.textAlign = 'start';
       this.textBaseline = 'alphabetic';
+      this.lineCap = 'butt';
+      this.lineJoin = 'miter';
       this._dash = [];
       this._m = [1, 0, 0, 1, 0, 0];
       this._clip = null;
@@ -60,13 +62,13 @@
     save() {
       this._stack.push({
         fillStyle: this.fillStyle, strokeStyle: this.strokeStyle, lineWidth: this.lineWidth, font: this.font,
-        textAlign: this.textAlign, textBaseline: this.textBaseline, dash: this._dash, m: this._m.slice(), clip: this._clip,
+        textAlign: this.textAlign, textBaseline: this.textBaseline, lineCap: this.lineCap, lineJoin: this.lineJoin, dash: this._dash, m: this._m.slice(), clip: this._clip,
       });
     }
     restore() {
       const s = this._stack.pop();
       if (!s) return;
-      Object.assign(this, { fillStyle: s.fillStyle, strokeStyle: s.strokeStyle, lineWidth: s.lineWidth, font: s.font, textAlign: s.textAlign, textBaseline: s.textBaseline });
+      Object.assign(this, { fillStyle: s.fillStyle, strokeStyle: s.strokeStyle, lineWidth: s.lineWidth, font: s.font, textAlign: s.textAlign, textBaseline: s.textBaseline, lineCap: s.lineCap, lineJoin: s.lineJoin });
       this._dash = s.dash; this._m = s.m; this._clip = s.clip;
     }
     setLineDash(a) { this._dash = a.slice(); }
@@ -144,7 +146,7 @@
     stroke() {
       if (!this._d.length) return;
       const dash = this._dash.length ? ` stroke-dasharray="${this._dash.map(num).join(' ')}"` : '';
-      this._emit(`${this._shape()} fill="none"${this._paint(this.strokeStyle, 'stroke')} stroke-width="${num(this.lineWidth)}"${dash}${this._transformAttr()}/>`);
+      this._emit(`${this._shape()} fill="none"${this._paint(this.strokeStyle, 'stroke')} stroke-width="${num(this.lineWidth)}"${dash}${this.lineCap !== 'butt' ? ` stroke-linecap="${this.lineCap}"` : ''}${this.lineJoin !== 'miter' ? ` stroke-linejoin="${this.lineJoin}"` : ''}${this._transformAttr()}/>`);
     }
     clip() {
       const id = 'clip' + ++this.idSeq;
@@ -181,7 +183,7 @@
         `  <g id="${esc(l.id)}" inkscape:groupmode="layer" inkscape:label="${esc(l.label)}">\n    ${l.items.join('\n    ')}\n  </g>`);
       return `<?xml version="1.0" encoding="UTF-8"?>\n` +
         `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" ` +
-        `width="${num(this.width)}" height="${num(this.height)}" viewBox="0 0 ${num(this.width)} ${num(this.height)}">\n` +
+        `width="${meta.widthAttr || num(this.width)}" height="${meta.heightAttr || num(this.height)}" viewBox="0 0 ${num(this.width)} ${num(this.height)}">\n` +
         (meta.title ? `  <title>${esc(meta.title)}</title>\n` : '') +
         (meta.desc ? `  <desc>${esc(meta.desc)}</desc>\n` : '') +
         `  <defs>${this.defs.join('')}</defs>\n${layers.join('\n')}\n</svg>\n`;

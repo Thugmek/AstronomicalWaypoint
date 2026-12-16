@@ -96,6 +96,7 @@ button:hover { filter: brightness(1.12); }
 .row { display: flex; gap: 8px; align-items: end; margin-bottom: 8px; }
 .row input { margin-top: 0; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.grid2.tight { margin-top: 0; }
 .grid3 { display: grid; grid-template-columns: 1fr 1fr 0.8fr; gap: 8px; }
 .hint { color: var(--muted); font-size: 12px; margin: -2px 0 8px; }
 
