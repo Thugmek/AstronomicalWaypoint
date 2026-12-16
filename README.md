@@ -14,7 +14,11 @@ Případně: `python3 -m http.server` a otevřít http://localhost:8000.
 - stereografická projekce horizontu: zenit ve středu, sever nahoře, východ vlevo
 - hvězdy do 5,5 mag s barvou podle B−V, obrazce a české názvy souhvězdí, ekliptika, rovník, síť
 - tabulka Slunce, Měsíce a planet (výška, azimut, RA/Dec J2000, magnituda, souhvězdí)
-- odkaz se stavem v URL (`#lat=…&lon=…&t=…`) a export PNG s popiskem
+- nastavitelná hustota sítě (krok výšky 5–45°, krok azimutu 5–90°) s popisky stupňů
+- odkaz se stavem v URL (`#lat=…&lon=…&t=…`)
+- export PNG (2400 px) a SVG s popiskem místa a času; SVG má každý typ objektu v samostatné vrstvě
+  (pozadí, síť, rovník, ekliptika, obrazce souhvězdí, hvězdy, planety, Slunce, Měsíc, popisky zvlášť pro síť / souhvězdí / hvězdy / tělesa,
+  obzor, popis) – v Inkscape i Illustratoru se zobrazí jako vrstvy. SVG vzniká stejným kódem jako mapa na obrazovce (`js/svgctx.js`).
 
 ## Přesnost
 

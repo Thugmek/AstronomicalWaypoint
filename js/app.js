@@ -226,12 +226,33 @@
     return { alt: Math.asin(v[2] / n) / RAD, az: ((Math.atan2(v[1], v[0]) / RAD) + 360) % 360 };
   }
 
-  /** Vykreslí mapu do ctx. size = strana čtverce v jednotkách ctx. Vrací seznam míst pro tooltip. */
+  // Vrstvy pro export SVG (pořadí = pořadí vykreslení zdola nahoru)
+  const LAYERS = {
+    pozadi: 'Pozadí',
+    sit: 'Síť výšek a azimutů',
+    rovnik: 'Světový rovník',
+    ekliptika: 'Ekliptika',
+    obrazce: 'Obrazce souhvězdí',
+    hvezdy: 'Hvězdy',
+    planety: 'Planety',
+    slunce: 'Slunce',
+    mesic: 'Měsíc',
+    'popisky-site': 'Popisky – síť',
+    'popisky-souhvezdi': 'Popisky – souhvězdí',
+    'popisky-hvezd': 'Popisky – hvězdy',
+    'popisky-teles': 'Popisky – Slunce, Měsíc a planety',
+    obzor: 'Obzor a světové strany',
+    popis: 'Popis (místo a čas)',
+  };
+
+  /** Vykreslí mapu do ctx (canvas nebo SvgContext). size = strana čtverce v jednotkách ctx.
+   *  Vrací seznam míst pro tooltip. */
   function drawSky(ctx, size, sky, opts) {
     const s = size / 800;
     const cx = size / 2, cy = size / 2;
     const R = size / 2 - 34 * s;
     const hits = [];
+    const layer = (id) => { if (ctx.layer) ctx.layer(id, LAYERS[id]); };
 
     // stereografická projekce, zenit uprostřed, sever nahoře, východ vlevo
     const proj = (alt, az) => {
@@ -239,6 +260,7 @@
       return [cx - r * Math.sin(az * RAD), cy - r * Math.cos(az * RAD)];
     };
 
+    layer('pozadi');
     ctx.clearRect(0, 0, size, size);
     ctx.fillStyle = '#05070f';
     ctx.fillRect(0, 0, size, size);
@@ -265,58 +287,85 @@
     };
 
     if (opts.grid) {
+      const altStep = opts.gridAlt || 30, azStep = opts.gridAz || 45;
+      const circles = [];
+      for (let a = altStep; a < 89.999; a += altStep) circles.push(a);
+      const topAlt = circles.length ? circles[circles.length - 1] : 0;
+
+      layer('sit');
       ctx.strokeStyle = 'rgba(160,180,230,0.16)';
       ctx.lineWidth = 1 * s;
       ctx.setLineDash([4 * s, 5 * s]);
-      for (const alt of [30, 60]) {
+      for (const alt of circles) {
         const [, y] = proj(alt, 0);
         ctx.beginPath(); ctx.arc(cx, cy, cy - y, 0, 2 * Math.PI); ctx.stroke();
       }
-      for (let az = 0; az < 360; az += 45) {
-        const [x1, y1] = proj(0, az);
-        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x1, y1); ctx.stroke();
+      for (let az = 0; az < 359.999; az += azStep) {
+        // hlavní směry vedou až do zenitu, ostatní končí na nejvyšší kružnici (ať se střed nezahltí)
+        const [x0, y0] = proj(0, az);
+        const [x1, y1] = az % 90 === 0 ? [cx, cy] : proj(topAlt, az);
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
       }
       ctx.setLineDash([]);
+
+      layer('popisky-site');
+      ctx.fillStyle = 'rgba(170,185,225,0.55)';
+      ctx.font = `${8.5 * s}px system-ui, sans-serif`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      for (const alt of circles) {
+        const [x, y] = proj(alt, 0);
+        ctx.fillText(`${alt}°`, x + 3 * s, y - 5 * s);
+      }
+      ctx.textAlign = 'center';
+      for (let az = 0; az < 359.999; az += azStep) {
+        if (az % 22.5 === 0 && az % 45 === 0) continue; // u hlavních směrů jsou písmena
+        const [x, y] = proj(2.5, az);
+        ctx.fillText(`${+az.toFixed(1)}°`, x, y);
+      }
     }
     if (opts.eq) {
+      layer('rovnik');
       ctx.strokeStyle = 'rgba(120,200,255,0.35)'; ctx.lineWidth = 1.2 * s;
       ctx.setLineDash([2 * s, 4 * s]); polyline(sky.equator); ctx.setLineDash([]);
     }
     if (opts.ecl) {
+      layer('ekliptika');
       ctx.strokeStyle = 'rgba(242,198,109,0.45)'; ctx.lineWidth = 1.2 * s;
       ctx.setLineDash([7 * s, 5 * s]); polyline(sky.ecliptic); ctx.setLineDash([]);
     }
     if (opts.lines) {
+      layer('obrazce');
       ctx.strokeStyle = 'rgba(140,170,240,0.38)'; ctx.lineWidth = 1 * s;
       for (const seg of sky.lines) polyline(seg, -20);
     }
     // popisky se sbírají a umísťují až nakonec, aby se nepřekrývaly
-    const labels = []; // {text, x, y, r, font, size, color, prio, center}
+    const labels = []; // {text, x, y, r, font, size, color, prio, center, layer}
     const obstacles = []; // obdélníky značek těles
     if (opts.const) {
       for (const c of sky.consts) {
         if (c.alt < 3) continue;
         const [x, y] = proj(c.alt, c.az);
-        labels.push({ text: c.name.toUpperCase(), x, y, r: 0, size: 10.5 * s, font: '', color: 'rgba(170,190,240,0.5)', prio: 3, center: true });
+        labels.push({ text: c.name.toUpperCase(), x, y, r: 0, size: 10.5 * s, font: '', color: 'rgba(170,190,240,0.5)', prio: 3, center: true, layer: 'popisky-souhvezdi' });
       }
     }
 
     // hvězdy (katalog je seřazený od nejjasnějších)
+    layer('hvezdy');
     for (const st of sky.stars) {
       if (st.mag > opts.mag || st.alt < -1) continue;
       const [x, y] = proj(st.alt, st.az);
       const r = Math.max(0.55, (opts.mag + 0.8 - st.mag) * 0.62) * s;
-      ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI);
-      ctx.fillStyle = bvColor(st.bv); ctx.fill();
       if (st.mag < 1.5) {
         ctx.beginPath(); ctx.arc(x, y, r * 2.2, 0, 2 * Math.PI);
         ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fill();
       }
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI);
+      ctx.fillStyle = bvColor(st.bv); ctx.fill();
       if (st.alt >= 0 && (st.name || st.mag < 3.5)) {
         hits.push({ x, y, r: Math.max(r, 4 * s), kind: 'star', obj: st });
       }
       if (opts.names && st.name && st.mag <= 2.2 && st.alt > 0) {
-        labels.push({ text: st.name, x, y, r, size: 11 * s, font: '', color: 'rgba(230,235,250,0.8)', prio: 2 });
+        labels.push({ text: st.name, x, y, r, size: 11 * s, font: '', color: 'rgba(230,235,250,0.8)', prio: 2, layer: 'popisky-hvezd' });
       }
     }
 
@@ -327,15 +376,18 @@
       const [x, y] = proj(b.alt, b.az);
       let r;
       if (b.id === 'Sun') {
+        layer('slunce');
         r = 10 * s;
         ctx.beginPath(); ctx.arc(x, y, r * 2.4, 0, 2 * Math.PI);
         ctx.fillStyle = 'rgba(255,211,77,0.18)'; ctx.fill();
         ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI);
         ctx.fillStyle = b.color; ctx.fill();
       } else if (b.id === 'Moon') {
+        layer('mesic');
         r = 10 * s;
         drawMoon(ctx, x, y, r, b.fraction, moonSunAngle(sky, proj), s);
       } else {
+        layer('planety');
         r = Math.max(2.6, 4.6 - 0.55 * b.mag) * s;
         ctx.beginPath(); ctx.arc(x, y, r + 2.2 * s, 0, 2 * Math.PI);
         ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fill();
@@ -343,14 +395,15 @@
         ctx.fillStyle = b.color; ctx.fill();
       }
       obstacles.push([x - r, y - r, 2 * r, 2 * r]);
-      labels.push({ text: b.cz, x, y, r, size: 12.5 * s, font: '600 ', color: b.color, prio: b.id === 'Moon' || b.id === 'Sun' ? 0 : 1 });
+      labels.push({ text: b.cz, x, y, r, size: 12.5 * s, font: '600 ', color: b.color, prio: b.id === 'Moon' || b.id === 'Sun' ? 0 : 1, layer: 'popisky-teles' });
       hits.push({ x, y, r: Math.max(r, 6 * s), kind: 'body', obj: b });
     }
 
-    placeLabels(ctx, labels, obstacles, s);
+    placeLabels(ctx, labels, obstacles, s, layer);
     ctx.restore();
 
     // obzor a světové strany
+    layer('obzor');
     ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI);
     ctx.strokeStyle = 'rgba(200,210,240,0.7)'; ctx.lineWidth = 1.5 * s; ctx.stroke();
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -373,10 +426,12 @@
   }
 
   /** Umístí popisky bez překryvů; tělesa mají přednost, méně důležité popisky se případně vynechají. */
-  function placeLabels(ctx, labels, obstacles, s) {
+  function placeLabels(ctx, labels, obstacles, s, layer) {
     const placed = obstacles.slice();
     const overlaps = (a) => placed.some((b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]);
     labels.sort((a, b) => a.prio - b.prio);
+    // vrstvy popisků založit v pevném pořadí, bez ohledu na pořadí umísťování
+    for (const id of ['popisky-souhvezdi', 'popisky-hvezd', 'popisky-teles']) if (labels.some((l) => l.layer === id)) layer(id);
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     for (const l of labels) {
       ctx.font = `${l.font}${l.size}px system-ui, sans-serif`;
@@ -395,6 +450,7 @@
         pos = cands[0];
       }
       placed.push([pos[0], pos[1], w, h]);
+      layer(l.layer);
       ctx.fillStyle = l.color;
       ctx.fillText(l.text, pos[0], pos[1] + l.size * 0.08);
     }
@@ -478,7 +534,7 @@
     els.lon.setAttribute('aria-invalid', String(!Number.isFinite(lon)));
     els.dt.setAttribute('aria-invalid', String(!Number.isFinite(utcMs)));
     if (![lat, lon, utcMs].every(Number.isFinite)) return null;
-    const opts = { mag: parseFloat(els.mag.value) };
+    const opts = { mag: parseFloat(els.mag.value), gridAlt: +$('gridAlt').value, gridAz: +$('gridAz').value };
     for (const [k, id] of Object.entries(optIds)) opts[k] = $(id).checked;
     return { lat, lon, elev, tz, utcMs, opts };
   }
@@ -487,6 +543,7 @@
     const p = new URLSearchParams({
       lat: st.lat.toFixed(5), lon: st.lon.toFixed(5), elev: String(Math.round(st.elev)),
       t: new Date(st.utcMs).toISOString(), tz: st.tz, mag: String(st.opts.mag),
+      galt: String(st.opts.gridAlt), gaz: String(st.opts.gridAz),
     });
     if (placeName) p.set('place', placeName);
     p.set('show', Object.keys(optIds).filter((k) => st.opts[k]).join(','));
@@ -501,6 +558,8 @@
     if (p.has('t')) { const ms = Date.parse(p.get('t')); if (Number.isFinite(ms)) out.utcMs = ms; }
     if (p.has('tz')) out.tz = p.get('tz');
     if (p.has('mag')) out.mag = p.get('mag');
+    if (p.has('galt')) out.gridAlt = p.get('galt');
+    if (p.has('gaz')) out.gridAz = p.get('gaz');
     if (p.has('place')) out.place = p.get('place');
     if (p.has('show')) out.show = p.get('show').split(',');
     return out;
@@ -610,33 +669,61 @@
   }
 
   // ---------- Export PNG ----------
-  function exportPng() {
-    if (!current) return;
-    const { st, sky } = current;
-    const W = 2400, footer = 300;
-    const c = document.createElement('canvas');
-    c.width = W; c.height = W + footer;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#05070f'; ctx.fillRect(0, 0, W, W + footer);
+  /** Kompletní exportní obrázek: mapa + popis s místem a časem. W = šířka mapy, výška = W + patička. */
+  function drawExport(ctx, W, st, sky) {
+    const s = W / 800, H = W + 100 * s;
+    if (ctx.layer) ctx.layer('pozadi', LAYERS.pozadi);
+    ctx.fillStyle = '#05070f'; ctx.fillRect(0, 0, W, H);
     drawSky(ctx, W, sky, st.opts);
-    const s = W / 800;
+    if (ctx.layer) ctx.layer('popis', LAYERS.popis);
     ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = '#f2c66d';
     ctx.font = `600 ${20 * s}px system-ui, sans-serif`;
     ctx.fillText(placeName || fmtLatLon(st.lat, st.lon), W / 2, W + 26 * s);
     ctx.fillStyle = '#e6e9f2';
     ctx.font = `${13 * s}px system-ui, sans-serif`;
-    ctx.fillText(`${fmtLocal(st.utcMs, st.tz)} · ${new Date(st.utcMs).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC')}`, W / 2, W + 52 * s);
+    ctx.fillText(`${fmtLocal(st.utcMs, st.tz)} · ${fmtUtc(st.utcMs)}`, W / 2, W + 52 * s);
     ctx.fillStyle = '#8f9ab5';
     ctx.font = `${11 * s}px system-ui, sans-serif`;
     ctx.fillText(`${fmtLatLon(st.lat, st.lon)}, ${Math.round(st.elev)} m n. m. · místní hvězdný čas ${fmtHMS(sky.lst)} · zenit RA ${fmtHMS(sky.zenith.ra)}, Dec ${fmtDMS(sky.zenith.dec)}`, W / 2, W + 74 * s);
-    c.toBlob((blob) => {
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `obloha_${new Date(st.utcMs).toISOString().slice(0, 16).replace(/[:T]/g, '-')}_${st.lat.toFixed(3)}_${st.lon.toFixed(3)}.png`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    }, 'image/png');
+    return H;
+  }
+
+  const fmtUtc = (ms) => new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+  const fileBase = (st) => `obloha_${new Date(st.utcMs).toISOString().slice(0, 16).replace(/[:T]/g, '-')}_${st.lat.toFixed(3)}_${st.lon.toFixed(3)}`;
+
+  function download(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+
+  function exportPng() {
+    if (!current) return;
+    const { st, sky } = current;
+    const W = 2400;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = Math.round(W * 1.125);
+    drawExport(c.getContext('2d'), W, st, sky);
+    c.toBlob((blob) => download(blob, fileBase(st) + '.png'), 'image/png');
+  }
+
+  function renderSvg(st, sky) {
+    const W = 800;
+    const ctx = new window.SvgContext(W, W * 1.125);
+    drawExport(ctx, W, st, sky);
+    return ctx.toString({
+      title: `Hvězdná obloha – ${placeName || fmtLatLon(st.lat, st.lon)}`,
+      desc: `${fmtLatLon(st.lat, st.lon)}, ${Math.round(st.elev)} m n. m.; ${fmtUtc(st.utcMs)}; stereografická projekce, zenit ve středu, sever nahoře, východ vlevo.`,
+    });
+  }
+
+  function exportSvg() {
+    if (!current) return;
+    const { st, sky } = current;
+    download(new Blob([renderSvg(st, sky)], { type: 'image/svg+xml' }), fileBase(st) + '.svg');
   }
 
   // ---------- Vyhledání místa (Nominatim / OpenStreetMap) ----------
@@ -705,9 +792,11 @@
     if (!(h.tz && ensureTz(h.tz))) els.tz.value = BROWSER_TZ;
     els.dt.value = toInputValue(h.utcMs ?? Date.now(), els.tz.value);
     if (h.mag) els.mag.value = h.mag;
+    if (h.gridAlt) $('gridAlt').value = h.gridAlt;
+    if (h.gridAz) $('gridAz').value = h.gridAz;
     if (h.show) for (const [k, id] of Object.entries(optIds)) $(id).checked = h.show.includes(k);
 
-    for (const el of [els.dt, els.tz, els.elev, els.mag, ...Object.values(optIds).map($)]) {
+    for (const el of [els.dt, els.tz, els.elev, els.mag, $('gridAlt'), $('gridAz'), ...Object.values(optIds).map($)]) {
       el.addEventListener('input', schedule);
       el.addEventListener('change', schedule);
     }
@@ -720,6 +809,7 @@
     els.place.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); searchPlace(); } });
     $('geoBtn').addEventListener('click', useGeolocation);
     $('pngBtn').addEventListener('click', exportPng);
+    $('svgBtn').addEventListener('click', exportSvg);
     $('linkBtn').addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(location.href); setStatus('Odkaz zkopírován.'); }
       catch { setStatus('Odkaz: ' + location.href); }
@@ -733,7 +823,7 @@
   }
 
   // exporty pro testy v konzoli
-  window.SkyMap = { computeSky, parseAngle, zonedToUtc, toInputValue, fromInputValue };
+  window.SkyMap = { computeSky, renderSvg, readState, parseAngle, zonedToUtc, toInputValue, fromInputValue };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();

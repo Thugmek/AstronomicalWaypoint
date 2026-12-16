@@ -59,10 +59,34 @@
           <label><input type="checkbox" id="optEcl" checked> Ekliptika</label>
           <label><input type="checkbox" id="optEq"> Světový rovník</label>
         </div>
+        <div class="grid2">
+          <label>Síť – krok výšky
+            <select id="gridAlt">
+              <option value="5">5°</option>
+              <option value="10">10°</option>
+              <option value="15">15°</option>
+              <option value="20">20°</option>
+              <option value="30" selected>30°</option>
+              <option value="45">45°</option>
+            </select>
+          </label>
+          <label>Síť – krok azimutu
+            <select id="gridAz">
+              <option value="5">5°</option>
+              <option value="10">10°</option>
+              <option value="15">15°</option>
+              <option value="22.5">22,5°</option>
+              <option value="30">30°</option>
+              <option value="45" selected>45°</option>
+              <option value="90">90°</option>
+            </select>
+          </label>
+        </div>
       </fieldset>
 
       <div class="actions">
         <button id="pngBtn" type="button">Stáhnout PNG</button>
+        <button id="svgBtn" type="button">Stáhnout SVG</button>
         <button id="linkBtn" type="button" class="secondary">Kopírovat odkaz</button>
       </div>
       <p id="status" class="status" role="status"></p>
@@ -92,6 +116,7 @@
 
   <script src="vendor/astronomy.browser.min.js"></script>
   <script src="js/data.js"></script>
+  <script src="js/svgctx.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>
