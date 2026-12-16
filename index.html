@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hvězdný otisk</title>
+  <meta name="description" content="Mapa hvězdné oblohy pro zadané místo a čas – jasné hvězdy, planety a Měsíc.">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Hvězdný otisk</h1>
+    <p class="sub">Obloha nad jedním místem v jednom okamžiku</p>
+  </header>
+
+  <main class="layout">
+    <form id="controls" class="panel" autocomplete="off" onsubmit="return false">
+      <fieldset>
+        <legend>Místo</legend>
+        <div class="row">
+          <input id="place" type="search" placeholder="Hledat místo (např. Sněžka)" aria-label="Hledat místo">
+          <button id="searchBtn" type="button">Hledat</button>
+        </div>
+        <ul id="searchResults" class="results" hidden></ul>
+        <div class="grid3">
+          <label>Šířka (°)<input id="lat" inputmode="decimal" required></label>
+          <label>Délka (°)<input id="lon" inputmode="decimal" required></label>
+          <label>Výška (m)<input id="elev" inputmode="decimal" value="0"></label>
+        </div>
+        <p class="hint">Desetinně (50.0875) nebo ve stupních 50°05'15"N. Sever a východ jsou kladné.</p>
+        <button id="geoBtn" type="button" class="secondary">Použít moji polohu</button>
+      </fieldset>
+
+      <fieldset>
+        <legend>Čas</legend>
+        <label>Datum a čas<input id="datetime" type="datetime-local" step="1" required></label>
+        <label>Časové pásmo<select id="tz"></select></label>
+        <div class="steps" role="group" aria-label="Posun času">
+          <button type="button" data-step="-86400">−1 d</button>
+          <button type="button" data-step="-3600">−1 h</button>
+          <button type="button" data-step="-600">−10 min</button>
+          <button type="button" id="nowBtn">Teď</button>
+          <button type="button" data-step="600">+10 min</button>
+          <button type="button" data-step="3600">+1 h</button>
+          <button type="button" data-step="86400">+1 d</button>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Zobrazení</legend>
+        <label>Mezní hvězdná velikost: <output id="magOut">5.0</output>
+          <input id="mag" type="range" min="1" max="5.5" step="0.5" value="5">
+        </label>
+        <div class="checks">
+          <label><input type="checkbox" id="optLines" checked> Obrazce souhvězdí</label>
+          <label><input type="checkbox" id="optConst" checked> Názvy souhvězdí</label>
+          <label><input type="checkbox" id="optNames" checked> Názvy hvězd</label>
+          <label><input type="checkbox" id="optGrid" checked> Síť výšek a azimutů</label>
+          <label><input type="checkbox" id="optEcl" checked> Ekliptika</label>
+          <label><input type="checkbox" id="optEq"> Světový rovník</label>
+        </div>
+      </fieldset>
+
+      <div class="actions">
+        <button id="pngBtn" type="button">Stáhnout PNG</button>
+        <button id="linkBtn" type="button" class="secondary">Kopírovat odkaz</button>
+      </div>
+      <p id="status" class="status" role="status"></p>
+    </form>
+
+    <section class="mapwrap">
+      <div id="canvasBox" class="canvasbox">
+        <canvas id="sky" aria-label="Mapa hvězdné oblohy"></canvas>
+        <div id="tip" class="tip" hidden></div>
+      </div>
+      <p class="legend">Pohled vzhůru k nadhlavníku: střed je zenit, okraj obzor, sever nahoře, východ vlevo.</p>
+    </section>
+
+    <section class="panel info">
+      <h2>Otisk okamžiku</h2>
+      <dl id="stamp" class="stamp"></dl>
+      <h2>Slunce, Měsíc a planety</h2>
+      <div class="tablewrap">
+        <table id="bodies">
+          <thead><tr><th>Těleso</th><th>Výška</th><th>Azimut</th><th>RA</th><th>Dec</th><th>mag</th><th>Souhvězdí</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="credits">Výpočty: <a href="https://github.com/cosinekitty/astronomy">Astronomy Engine</a> (MIT) – precese, nutace, aberace, topocentrická paralaxa a refrakce. Katalog hvězd a obrazce souhvězdí: <a href="https://github.com/ofrohn/d3-celestial">d3-celestial</a> (BSD). Vyhledávání míst: © přispěvatelé OpenStreetMap (Nominatim).</p>
+    </section>
+  </main>
+
+  <script src="vendor/astronomy.browser.min.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
