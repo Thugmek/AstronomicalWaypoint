@@ -5,6 +5,8 @@
 
   const A = window.Astronomy;
   const D = window.SKY_DATA;
+  const LG = window.Legacy;
+  LG.installDeltaT(A); // přesnější ΔT pro roky 1972–2035 (přestupné sekundy místo polynomu)
   const $ = (id) => document.getElementById(id);
   const RAD = Math.PI / 180;
 
@@ -136,8 +138,8 @@
   }
 
   // ---------- Astronomie ----------
-  function horFromUnit(rot, v, t) {
-    const h = A.HorizonFromVector(A.RotateVector(rot, new A.Vector(v[0], v[1], v[2], t)), 'normal');
+  function horFromUnit(rot, v, t, refr) {
+    const h = A.HorizonFromVector(A.RotateVector(rot, new A.Vector(v[0], v[1], v[2], t)), refr);
     return { alt: h.lat, az: h.lon };
   }
 
@@ -153,22 +155,24 @@
     const t = A.MakeTime(new Date(st.utcMs));
     const obs = new A.Observer(st.lat, st.lon, st.elev);
     const rotJ = A.Rotation_EQJ_HOR(t, obs);
+    // deska pro budoucnost pracuje s geometrickými úhly – mapa pak musí být také bez refrakce
+    const refr = st.opts.legacy ? undefined : 'normal';
 
-    const stars = STARS.map((s) => ({ ...s, ...horFromUnit(rotJ, s.v, t) }));
-    const lines = LINES.map((seg) => seg.map((v) => horFromUnit(rotJ, v, t)));
-    const consts = CONSTS.map((c) => ({ name: c.cz, ...horFromUnit(rotJ, c.v, t) }));
+    const stars = STARS.map((s) => ({ ...s, ...horFromUnit(rotJ, s.v, t, refr) }));
+    const lines = LINES.map((seg) => seg.map((v) => horFromUnit(rotJ, v, t, refr)));
+    const consts = CONSTS.map((c) => ({ name: c.cz, ...horFromUnit(rotJ, c.v, t, refr) }));
 
     const rotE = A.Rotation_ECL_HOR(t, obs);
     const ecliptic = [];
-    for (let l = 0; l <= 360; l += 2) ecliptic.push(horFromUnit(rotE, unitVec(l, 0), t));
+    for (let l = 0; l <= 360; l += 2) ecliptic.push(horFromUnit(rotE, unitVec(l, 0), t, refr));
     const rotD = A.Rotation_EQD_HOR(t, obs);
     const equator = [];
-    for (let r = 0; r <= 360; r += 2) equator.push(horFromUnit(rotD, unitVec(r, 0), t));
+    for (let r = 0; r <= 360; r += 2) equator.push(horFromUnit(rotD, unitVec(r, 0), t, refr));
 
     const bodies = BODIES.map((b) => {
       const eqd = A.Equator(b.id, t, obs, true, true);
       const eqj = A.Equator(b.id, t, obs, false, true);
-      const hor = A.Horizon(t, obs, eqd.ra, eqd.dec, 'normal');
+      const hor = A.Horizon(t, obs, eqd.ra, eqd.dec, refr);
       let mag = -26.74, fraction = 1;
       if (b.id !== 'Sun') {
         const il = A.Illumination(b.id, t);
@@ -185,8 +189,10 @@
     const lst = A.SiderealTime(t) + st.lon / 15;
     const phaseAngle = A.MoonPhase(t);
 
+    const legacy = st.opts.legacy ? LG.compute(A, t, obs, { bodies, moon }, st.opts, refr) : null;
+
     return {
-      t, stars, lines, consts, ecliptic, equator, bodies, sun, moon,
+      t, stars, lines, consts, ecliptic, equator, bodies, sun, moon, legacy, lat: st.lat,
       zenith: { ra: zen.ra, dec: zen.dec, constellation: A.Constellation(zen.ra, zen.dec).symbol },
       lst, phaseAngle, phaseName: PHASES[Math.floor(((phaseAngle + 22.5) % 360) / 45)],
       jd: t.ut + 2451545.0,
@@ -244,7 +250,9 @@
     'popisky-hvezd': 'Popisky – hvězdy',
     'popisky-teles': 'Popisky – Slunce, Měsíc a planety',
     obzor: 'Obzor a světové strany',
+    odkaz: 'Pól, profil obzoru a referenční hvězdy',
     popis: 'Popis (místo a čas)',
+    deska: 'Deska pro budoucí civilizaci',
   };
 
   /** Vykreslí mapu do ctx (canvas nebo SvgContext). size = strana čtverce v jednotkách ctx.
@@ -398,8 +406,23 @@
         ctx.fillStyle = b.color; ctx.fill();
       }
       obstacles.push([x - r, y - r, 2 * r, 2 * r]);
-      labels.push({ text: b.cz, x, y, r, size: 12.5 * s, font: '600 ', color: b.color, prio: b.id === 'Moon' || b.id === 'Sun' ? 0 : 1, layer: 'popisky-teles' });
+      const text = opts.legacy ? LG.bodyLabel(b.id) : b.cz;
+      if (text) labels.push({ text, x, y, r, size: 12.5 * s, font: '600 ', color: b.color, prio: b.id === 'Moon' || b.id === 'Sun' ? 0 : 1, layer: 'popisky-teles' });
       hits.push({ x, y, r: Math.max(r, 6 * s), kind: 'body', obj: b });
+    }
+
+    if (sky.legacy) {
+      layer('odkaz');
+      ctx.strokeStyle = LG.COL.accent; ctx.lineWidth = 1.2 * s; ctx.setLineDash([]);
+      LG.drawMapOverlay({
+        poly: (list) => { ctx.beginPath(); for (const p of list) { ctx.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]); } ctx.stroke(); },
+        circle: (x, y, r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.stroke(); },
+      }, proj, sky.legacy, s, sky.lat);
+      for (const st of sky.legacy.stars) {
+        const [x, y] = proj(st.alt, st.az);
+        obstacles.push([x - 6 * s, y - 6 * s, 12 * s, 12 * s]);
+        labels.push({ text: st.letter, x, y, r: 6 * s, size: 12 * s, font: '700 ', color: LG.COL.accent, prio: 0, layer: 'popisky-hvezd' });
+      }
     }
 
     placeLabels(labels, obstacles, s, {
@@ -558,6 +581,11 @@
       multi(dash ? parts.flatMap((c) => dashLine(c, dash[0], dash[1])) : parts);
     };
     const circle = (x, y, r) => { ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.stroke(); };
+    const circlePts = (x, y, r) => {
+      const p = [];
+      for (let i = 0; i <= 32; i++) { const a = (i / 32) * 2 * Math.PI; p.push(x + r * Math.cos(a), y + r * Math.sin(a)); }
+      return p;
+    };
     const projLine = (pts, minAlt = -40) => {
       const runs = [];
       let cur = null;
@@ -657,8 +685,22 @@
         circle(x, y, r);
       }
       obstacles.push([x - outer, y - outer, 2 * outer, 2 * outer]);
-      labels.push({ text: b.cz, x, y, r: outer, size: 12 * s, prio: b.id === 'Moon' || b.id === 'Sun' ? 0 : 1, layer: 'popisky-teles' });
+      const label = opts.legacy ? LG.bodyLabel(b.id) : b.cz;
+      if (label) labels.push({ text: label, x, y, r: outer, size: 12 * s, prio: b.id === 'Moon' || b.id === 'Sun' ? 0 : 1, layer: 'popisky-teles' });
       hits.push({ x, y, r: Math.max(outer, 6 * s), kind: 'body', obj: b });
+    }
+
+    if (sky.legacy) {
+      layer('odkaz');
+      LG.drawMapOverlay({
+        poly: (list) => list.forEach((p) => clipped(p)),
+        circle: (x, y, r) => multi(clipToCircle(circlePts(x, y, r), cx, cy, R)),
+      }, proj, sky.legacy, s, sky.lat);
+      for (const st of sky.legacy.stars) {
+        const [x, y] = proj(st.alt, st.az);
+        obstacles.push([x - 6 * s, y - 6 * s, 12 * s, 12 * s]);
+        labels.push({ text: st.letter, x, y, r: 6 * s, size: 12 * s, prio: 0, layer: 'popisky-hvezd' });
+      }
     }
 
     placeLabels(labels, obstacles, s, {
@@ -794,6 +836,15 @@
     };
     $('cncOpts').hidden = opts.style !== 'cnc';
     for (const [k, id] of Object.entries(optIds)) opts[k] = $(id).checked;
+    opts.legacy = $('optLegacy').checked;
+    $('legacyOpts').hidden = !opts.legacy;
+    opts.nStars = +$('nStars').value;
+    opts.decimals = +$('decimals').value;
+    opts.human = $('optHuman').checked;
+    opts.minAlt = 10;
+    const horizon = LG.parseHorizon($('horizon').value);
+    $('horizon').setAttribute('aria-invalid', String(horizon === null));
+    opts.horizon = horizon || [];
     return { lat, lon, elev, tz, utcMs, opts };
   }
 
@@ -806,6 +857,13 @@
     if (placeName) p.set('place', placeName);
     if (st.opts.style === 'cnc') { p.set('wmm', String(st.opts.widthMm)); p.set('smm', String(st.opts.strokeMm)); }
     p.set('show', Object.keys(optIds).filter((k) => st.opts[k]).join(','));
+    if (st.opts.legacy) {
+      p.set('legacy', '1');
+      p.set('nstar', String(st.opts.nStars));
+      p.set('dec', String(st.opts.decimals));
+      if (!st.opts.human) p.set('human', '0');
+      if (st.opts.horizon.length) p.set('hor', LG.horizonToString(st.opts.horizon));
+    }
     history.replaceState(null, '', '#' + p.toString());
   }
 
@@ -818,7 +876,7 @@
     if (p.has('tz')) out.tz = p.get('tz');
     if (p.has('mag')) out.mag = p.get('mag');
     if (p.has('galt')) out.gridAlt = p.get('galt');
-    for (const k of ['style', 'wmm', 'smm']) if (p.has(k)) out[k] = p.get(k);
+    for (const k of ['style', 'wmm', 'smm', 'legacy', 'nstar', 'dec', 'human', 'hor']) if (p.has(k)) out[k] = p.get(k);
     if (p.has('gaz')) out.gridAz = p.get('gaz');
     if (p.has('place')) out.place = p.get('place');
     if (p.has('show')) out.show = p.get('show').split(',');
@@ -853,6 +911,7 @@
     const size = els.canvas.width / dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     hits = drawSky(ctx, size, sky, st.opts);
+    renderPlatePreview(st, sky);
 
     renderInfo(st, sky);
     writeHash(st);
@@ -870,6 +929,10 @@
       ['Měsíc', `${sky.phaseName}, osvětleno ${Math.round(sky.moon.fraction * 100)} %`],
       ['Hvězd na mapě', String(sky.stars.filter((s) => s.alt >= 0 && s.mag <= st.opts.mag).length)],
     ];
+    if (sky.legacy) {
+      rows.push(['Výšky', 'geometrické, bez atmosférické refrakce']);
+      rows.push(['Referenční hvězdy', sky.legacy.stars.map((x) => `${x.letter} ${x.name}`).join(', ') || '—']);
+    }
     els.stamp.innerHTML = '';
     for (const [k, v] of rows) {
       const dt = document.createElement('dt'); dt.textContent = k;
@@ -929,10 +992,20 @@
   }
 
   // ---------- Export PNG ----------
-  /** Kompletní exportní obrázek: mapa + popis s místem a časem. W = šířka mapy, výška = W + patička. */
+  /** Rozvržení exportu: mapa W×W, pod ní popis s místem a časem (lze vypnout jen v režimu pro budoucnost)
+   *  a případně deska pro budoucí civilizaci. */
+  function exportLayout(W, st, sky) {
+    const s = W / 800;
+    const footer = !sky.legacy || st.opts.human ? 100 * s : 0;
+    const plate = sky.legacy ? LG.plateHeight(W, sky.legacy) : 0;
+    return { s, footer, plate, H: Math.ceil(W + footer + plate + (plate && !footer ? 10 * s : 0)) };
+  }
+
+  /** Kompletní exportní obrázek: mapa + popis + deska. Vrací výšku. */
   function drawExport(ctx, W, st, sky) {
-    const s = W / 800, H = W + 100 * s;
+    const { s, footer, H } = exportLayout(W, st, sky);
     const cnc = st.opts.style === 'cnc';
+    const lw = Math.max(0.05, (st.opts.strokeMm / st.opts.widthMm) * W);
     const lines = [
       { text: placeName || fmtLatLon(st.lat, st.lon), y: 26, size: 20, weight: '600 ', color: '#f2c66d' },
       { text: `${fmtLocal(st.utcMs, st.tz)} · ${fmtUtc(st.utcMs)}`, y: 52, size: 13, weight: '', color: '#e6e9f2' },
@@ -942,30 +1015,60 @@
       // SVG pro CNC bez jakékoli výplně; PNG dostane bílý papír
       if (!ctx.layer) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H); }
       drawSky(ctx, W, sky, st.opts);
-      if (ctx.layer) ctx.layer('popis', LAYERS.popis);
       ctx.strokeStyle = CNC_INK; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.setLineDash([]);
-      ctx.lineWidth = Math.max(0.05, (st.opts.strokeMm / st.opts.widthMm) * W);
-      for (const l of lines) {
-        ctx.beginPath();
-        for (const p of window.StrokeFont.layout(l.text, W / 2, W + l.y * s, l.size * s, 'center', 'alphabetic').lines) {
-          ctx.moveTo(p[0], p[1]);
-          for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+      ctx.lineWidth = lw;
+      if (footer) {
+        if (ctx.layer) ctx.layer('popis', LAYERS.popis);
+        for (const l of lines) {
+          ctx.beginPath();
+          for (const p of window.StrokeFont.layout(l.text, W / 2, W + l.y * s, l.size * s, 'center', 'alphabetic').lines) {
+            ctx.moveTo(p[0], p[1]);
+            for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+          }
+          ctx.stroke();
         }
-        ctx.stroke();
       }
-      return H;
+    } else {
+      if (ctx.layer) ctx.layer('pozadi', LAYERS.pozadi);
+      ctx.fillStyle = '#05070f'; ctx.fillRect(0, 0, W, H);
+      drawSky(ctx, W, sky, st.opts);
+      if (footer) {
+        if (ctx.layer) ctx.layer('popis', LAYERS.popis);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+        for (const l of lines) {
+          ctx.fillStyle = l.color;
+          ctx.font = `${l.weight}${l.size * s}px system-ui, sans-serif`;
+          ctx.fillText(l.text, W / 2, W + l.y * s);
+        }
+      }
     }
-    if (ctx.layer) ctx.layer('pozadi', LAYERS.pozadi);
-    ctx.fillStyle = '#05070f'; ctx.fillRect(0, 0, W, H);
-    drawSky(ctx, W, sky, st.opts);
-    if (ctx.layer) ctx.layer('popis', LAYERS.popis);
-    ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
-    for (const l of lines) {
-      ctx.fillStyle = l.color;
-      ctx.font = `${l.weight}${l.size * s}px system-ui, sans-serif`;
-      ctx.fillText(l.text, W / 2, W + l.y * s);
+    if (sky.legacy) {
+      if (ctx.layer) ctx.layer('deska', LAYERS.deska);
+      if (cnc) ctx.strokeStyle = CNC_INK;
+      LG.drawPlate(LG.makeIO(ctx, cnc, cnc ? lw : 1.1 * s), W, W + (footer || 10 * s), sky.legacy, s);
     }
     return H;
+  }
+
+  /** Náhled desky pod mapou. */
+  function renderPlatePreview(st, sky) {
+    const c = $('plate');
+    c.hidden = !sky.legacy;
+    if (!sky.legacy) return;
+    const dpr = window.devicePixelRatio || 1;
+    const W = els.box.clientWidth;
+    const H = LG.plateHeight(W, sky.legacy);
+    c.style.height = H + 'px';
+    c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+    const ctx = c.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const cnc = st.opts.style === 'cnc';
+    ctx.fillStyle = cnc ? '#ffffff' : '#05070f';
+    ctx.fillRect(0, 0, W, H);
+    if (cnc) ctx.strokeStyle = CNC_INK;
+    const s = W / 800;
+    const lw = cnc ? Math.max(0.05, (st.opts.strokeMm / st.opts.widthMm) * W) : 1.1 * s;
+    LG.drawPlate(LG.makeIO(ctx, cnc, lw), W, 0, sky.legacy, s);
   }
 
   const fmtUtc = (ms) => new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
@@ -984,14 +1087,14 @@
     const { st, sky } = current;
     const W = 2400;
     const c = document.createElement('canvas');
-    c.width = W; c.height = Math.round(W * 1.125);
+    c.width = W; c.height = exportLayout(W, st, sky).H;
     drawExport(c.getContext('2d'), W, st, sky);
     c.toBlob((blob) => download(blob, fileBase(st) + '.png'), 'image/png');
   }
 
   function renderSvg(st, sky) {
     const W = 800;
-    const ctx = new window.SvgContext(W, W * 1.125);
+    const ctx = new window.SvgContext(W, exportLayout(W, st, sky).H);
     const H = drawExport(ctx, W, st, sky);
     const mm = st.opts.style === 'cnc' ? st.opts.widthMm / W : null;
     return ctx.toString({
@@ -1080,8 +1183,14 @@
     if (h.smm) $('strokeMm').value = h.smm;
     if (h.gridAz) $('gridAz').value = h.gridAz;
     if (h.show) for (const [k, id] of Object.entries(optIds)) $(id).checked = h.show.includes(k);
+    if (h.legacy === '1') $('optLegacy').checked = true;
+    if (h.nstar) $('nStars').value = h.nstar;
+    if (h.dec) $('decimals').value = h.dec;
+    if (h.human === '0') $('optHuman').checked = false;
+    if (h.hor) $('horizon').value = h.hor.split(';').map((q) => q.replace(':', ' ')).join('\n');
 
-    for (const el of [els.dt, els.tz, els.elev, els.mag, $('gridAlt'), $('gridAz'), $('style'), $('widthMm'), $('strokeMm'), ...Object.values(optIds).map($)]) {
+    for (const el of [els.dt, els.tz, els.elev, els.mag, $('gridAlt'), $('gridAz'), $('style'), $('widthMm'), $('strokeMm'),
+      $('optLegacy'), $('nStars'), $('decimals'), $('optHuman'), $('horizon'), ...Object.values(optIds).map($)]) {
       el.addEventListener('input', schedule);
       el.addEventListener('change', schedule);
     }
